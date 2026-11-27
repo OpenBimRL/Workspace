@@ -1,8 +1,8 @@
 load("@@rules_java+//java:defs.bzl", "JavaInfo")
 load("@@rules_java+//java/common:java_plugin_info.bzl", "JavaPluginInfo")
+load("//.bazelbsp/common:actions.bzl", "intellij_actions")
 load("//.bazelbsp/common:artifact_location.bzl", "artifact_location")
 load("//.bazelbsp/common:common.bzl", "intellij_common")
-load("//.bazelbsp/common:copy.bzl", "copy")
 load("//.bazelbsp/common:dependencies.bzl", "intellij_deps")
 load("//.bazelbsp/common:make_variables.bzl", "expand_make_variables")
 load("//.bazelbsp/common:output_groups.bzl", "intellij_output_groups")
@@ -42,8 +42,8 @@ RUNTIME_DEPS = [
     "runtime_deps",
 ]
 
-IMPORT_RULE_KIND = ["java_import", "jvm_import", "kt_jvm_import"]
-
+# Rule kinds of java rules that do not provide JavaInfo (typically because you cannot build other java targets
+# against them; e.g., a binary is only executed, but not interfaced with from java).
 PROVIDERLESS_JAVA_RULES = ["java_binary", "java_test", "java_plugin"]
 
 def _get_javacopts_from_context(ctx):
@@ -84,7 +84,7 @@ def _get_jvm_outputs(target):
         intellij_common.struct(
             binary_jars = [artifact_location.from_file(output.class_jar)] if output.class_jar else [],
             interface_jars = [artifact_location.from_file(output.compile_jar)] if output.compile_jar else [],
-            source_jars = [artifact_location.from_file(f) for f in _source_jars(output)],
+            source_jars = artifact_location.from_files(_source_jars(output)),
         )
         for output in target[JavaInfo].java_outputs
     ]
@@ -104,16 +104,6 @@ def _get_generated_jars(target):
         if (output != None) and (output.generated_class_jar != None)
     ]
 
-def _runtime_jars(target):
-    compilation_info = getattr(target[JavaInfo], "compilation_info", None)
-    if compilation_info:
-        return compilation_info.runtime_classpath
-    return getattr(target[JavaInfo], "transitive_runtime_jars", None)
-
-def _compile_jars(target):
-    compilation_info = getattr(target[JavaInfo], "compilation_info", None)
-    return compilation_info.compilation_classpath if compilation_info else None
-
 def _get_outputs(target, ctx, jdeps):
     generated_outputs = [
         output
@@ -124,7 +114,8 @@ def _get_outputs(target, ctx, jdeps):
         [output.generated_class_jar for output in generated_outputs] +
         [output.generated_source_jar for output in generated_outputs]
     )
-    resolve_transitives = [jarset for jarset in [_runtime_jars(target), _compile_jars(target)] if jarset]
+
+    resolve_transitives = []
     for out in target[JavaInfo].java_outputs:
         if getattr(out, "compile_jar", None):
             resolve_files += [out.compile_jar]
@@ -137,15 +128,7 @@ def _get_outputs(target, ctx, jdeps):
                 resolve_transitives += [out.source_jars]
             else:
                 resolve_files += out.source_jars
-    if intellij_common.label_is_external(target.label) or (ctx.rule.kind in IMPORT_RULE_KIND):
-        return {intellij_output_groups.SYNC: intellij_common.depset(resolve_files, transitive = resolve_transitives + [
-            target[JavaInfo].transitive_source_jars,
-        ])}
-    else:
-        return {intellij_output_groups.BUILD: intellij_common.depset(
-            resolve_files + jdeps,
-            transitive = resolve_transitives,
-        )}
+    return intellij_output_groups.from_files(resolve_files + jdeps, build_transitive = resolve_transitives)
 
 def _get_jdeps(target, ctx):
     jdeps = [jo.jdeps for jo in target[JavaInfo].java_outputs if jo.jdeps != None]
@@ -154,25 +137,19 @@ def _get_jdeps(target, ctx):
     # --experimental_inmemory_jdeps_files is true by default, which means jdeps won't be stored on disk with remote execution.
     # So we just "materialize" the in-memory file by copying it onto disk.
     materialized_jdeps = []
-
-    # The tags implicitly enter the action as "execution info" which is also part of the action equality. Therefore, we have to include
-    # them in the hash included in the output path to avoid non-sharable actions with the same output.
-    extra_action_key = ""
-    for tag in ctx.rule.attr.tags:
-        extra_action_key += str(abs(hash(tag))) + "_"
-    extra_action_key += "_"
     for raw_jdeps_file in jdeps:
-        materialized_jdeps_file = ctx.actions.declare_file(
-            "materialized_" + str(abs(hash(extra_action_key + raw_jdeps_file.path))) + "_" + raw_jdeps_file.basename,
-        )
-        copy(
+        materialized_jdeps_file = intellij_actions.declare_unique_file(
             ctx,
-            raw_jdeps_file,
-            materialized_jdeps_file,
-            progress = "(IntelliJ Bazel plugin) Materializing jdeps %s" % raw_jdeps_file,
-            mnemonic = "IJBazelPluginMaterializeJdeps",
+            name = raw_jdeps_file.basename,
+            hash_hint = raw_jdeps_file.path,
+        )
+        intellij_actions.copy(
+            ctx,
+            src = raw_jdeps_file,
+            dst = materialized_jdeps_file,
         )
         materialized_jdeps.append(materialized_jdeps_file)
+
     return materialized_jdeps
 
 def _implementation(target, ctx, attr):
@@ -211,7 +188,7 @@ def _implementation(target, ctx, attr):
             java_common = intellij_common.struct(
                 jars = _get_jvm_outputs(target),
                 generated_jars = _get_generated_jars(target),
-                jdeps = [artifact_location.from_file(jdep) for jdep in jdeps],
+                jdeps = artifact_location.from_files(jdeps),
                 javac_opts = _get_javacopts(target, ctx),
                 jvm_target = True,
             ),

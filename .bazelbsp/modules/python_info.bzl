@@ -105,15 +105,12 @@ def _implementation(target, ctx, attr):
             version = getattr(runtime, "python_version", None),
             main = artifact_location.from_file(getattr(ctx.rule.file, "main", None)),
             main_module = getattr(ctx.rule.attr, "main_module", None),
-            interpreter = (artifact_location.from_file(getattr(runtime, "interpreter", None)) or
-                           artifact_location.from_execpath(getattr(runtime, "interpreter_path", None))),
+            interpreter = artifact_location.from_file(getattr(runtime, "interpreter", None)),
+            interpreter_path = getattr(runtime, "interpreter_path", None),
             imports = imports,
-            generated_sources = [artifact_location.from_file(f) for f in generated_sources],
+            generated_sources = artifact_location.from_files(generated_sources),
         ),
-        outputs = {
-            intellij_output_groups.SYNC: intellij_common.depset(generated_sources),
-            intellij_output_groups.BUILD: intellij_common.depset(generated_sources),
-        },
+        outputs = intellij_output_groups.from_files(generated_sources, include_sync = False),
     )
 
 _aspect = intellij_module.aspect(

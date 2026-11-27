@@ -16,10 +16,15 @@ load(":make_variables.bzl", "expand_make_variables")
 # limitations under the License.
 
 
-def _target_hash(key):
-    """Creates a unique hash for the target based on its key."""
-    parts = [key.label, getattr(key, "configuration", "")] + key.aspect_ids
-    return abs(hash(".".join(["%s" % (hash(part),) for part in parts])))
+def _target_hash(key, ctx):
+    """
+    Creates a unique hash for the target based on its key. Intellij aspect ids are not part of the key,
+    they are added to avoid conflicting files when the same target is visited by different intellij aspects.
+    """
+
+    intellij_aspect_ids = [id for id in ctx.aspect_ids if intellij_common.is_intellij_aspect_id(id)]
+    parts = [key.label, getattr(key, "configuration", "")] + key.aspect_ids + intellij_aspect_ids
+    return abs(hash(".".join([str(hash(part)) for part in parts])))
 
 def _write_info(target, ctx, key, fields):
     """
@@ -52,18 +57,24 @@ def _write_info(target, ctx, key, fields):
         "env": env,
         "srcs": artifact_location.from_attr(ctx, "srcs"),
     }
+    return _write_info_file(target, ctx, key, info)
 
+def _write_info_file(target, ctx, key, info):
     # Labels, e.g., of filegroups, may overlap with files. So we cannot use the label name as it might start
     # with a conflicting directory. Instead we purely rely on the  the hash to discrimate output files. To improve
     # human debuggability, we include the "file name" part of the label (or the first up to 200 characters thereof,
     # to keep within file-length limit on all supported OSes).
     short_file_name = target.label.name.split("/")[-1][:200]
-    file_name = "%s.%s.intellij-info.txt" % (_target_hash(key), short_file_name)
+    file_name = "%s.%s.intellij-info.txt" % (_target_hash(key, ctx), short_file_name)
 
     file = ctx.actions.declare_file(file_name)
     ctx.actions.write(file, proto.encode_text(struct(**info)))
 
     return file
+
+def _write_tombstone_info(target, ctx, key):
+    info = {"key": key, "tags": ctx.rule.attr.tags}
+    return _write_info_file(target, ctx, key, info)
 
 def _write_toolchain_info(target, ctx, name, info):
     """Convenience wrapper around write ide info for toolchains."""
@@ -75,5 +86,6 @@ def _write_toolchain_info(target, ctx, name, info):
 
 ide_info = struct(
     write = _write_info,
+    write_tombstone = _write_tombstone_info,
     write_toolchain = _write_toolchain_info,
 )

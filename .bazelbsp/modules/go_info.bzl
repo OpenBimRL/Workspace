@@ -97,15 +97,13 @@ def _implementation(target, ctx, attr):
         value = intellij_common.struct(
             import_path = _import_path(ctx),
             sdk_home_path = _go_sdk(ctx),
-            sources = [artifact_location.from_file(f) for f in sources],
+            sources = artifact_location.from_files(sources),
             embed = _embed(ctx),
         ),
         dependencies = {
             intellij_deps.COMPILE_TIME: intellij_deps.collect(ctx, COMPILE_TIME_DEPS),
         },
-        outputs = {
-            intellij_output_groups.SYNC: intellij_common.depset(sources),
-        },
+        outputs = intellij_output_groups.from_files(sources),
     )
 
 _aspect = intellij_module.aspect(

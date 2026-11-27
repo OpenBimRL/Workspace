@@ -91,7 +91,7 @@ def _get_jvm_outputs(java_outputs):
         intellij_common.struct(
             binary_jars = [artifact_location.from_file(output.class_jar)] if output.class_jar else [],
             interface_jars = [artifact_location.from_file(output.compile_jar)] if output.compile_jar else [],
-            source_jars = [artifact_location.from_file(f) for f in _source_jars(output)],
+            source_jars = artifact_location.from_files(_source_jars(output)),
         )
         for output in java_outputs
     ]
@@ -121,13 +121,14 @@ def _get_outputs(target, ctx, java_outputs, extra_sync):
                 resolve_transitives += [out.source_jars]
             else:
                 resolve_files += out.source_jars
-    if intellij_common.label_is_external(target.label):
-        return {intellij_output_groups.SYNC: intellij_common.depset(resolve_files + extra_sync, transitive = resolve_transitives)}
-    else:
-        return {
-            intellij_output_groups.SYNC: intellij_common.depset(extra_sync),
-            intellij_output_groups.BUILD: intellij_common.depset(resolve_files, transitive = resolve_transitives),
-        }
+    return intellij_output_groups.from_files(resolve_files + extra_sync, build_transitive = resolve_transitives)
+
+def _compiler_plugin_options(rule_attr):
+    return [
+        "-Xplugin:%s" % plugin_file.path
+        for plugin_target in getattr(rule_attr, "plugins", [])
+        for plugin_file in plugin_target.files.to_list()
+    ]
 
 def _implementation(target, ctx, attr):
     if not ctx.rule.kind.startswith("scala_") and not ctx.rule.kind.startswith("thrift_"):
@@ -141,7 +142,7 @@ def _implementation(target, ctx, attr):
             scalac = ctx.rule.attr._scalac
             compiler_classpath = find_scalac_classpath(scalac.default_runfiles.files.to_list())
             if compiler_classpath:
-                compiler_classpath_info = [artifact_location.from_file(f) for f in compiler_classpath]
+                compiler_classpath_info = artifact_location.from_files(compiler_classpath)
                 if intellij_common.label_is_external(scalac.label):
                     extra_sync = compiler_classpath
     else:
@@ -160,7 +161,7 @@ def _implementation(target, ctx, attr):
             intellij_deps.TOOLCHAIN: intellij_deps.collect(ctx, TOOLCHAIN_DEPS),
         },
         value = intellij_common.struct(
-            scalac_opts = common_scalac_opts + getattr(ctx.rule.attr, "scalacopts", []),
+            scalac_opts = common_scalac_opts + getattr(ctx.rule.attr, "scalacopts", []) + _compiler_plugin_options(ctx.rule.attr),
             compiler_classpath = compiler_classpath_info,
             scalatest_classpath_targets = extract_scalatest_classpath_targets(ctx.rule.attr),
         ),

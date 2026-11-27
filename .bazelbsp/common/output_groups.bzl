@@ -1,4 +1,4 @@
-
+load(":common.bzl", "intellij_common")
 # Copyright 2026 JetBrains s.r.o.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -13,8 +13,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+
+_INFO = "intellij-info"
+_SYNC = "intellij-sync"
+_BUILD = "intellij-build"
+_DEBUG = "intellij-debug"
+
+def _source_depset(direct = None):
+    """Return a depset with direct files filtered to sources only"""
+    return intellij_common.depset(
+        [f for f in direct or [] if f.is_source],
+    )
+
+def _build_depset(direct = None, *, transitive = None):
+    """Return a depset with direct files filtered to non-sources only"""
+    return intellij_common.depset(
+        [f for f in direct or [] if not f.is_source],
+        transitive = transitive,
+    )
+
+def _from_files(files = None, *, build_transitive = None, include_sync = True):
+    return {
+        _SYNC: _source_depset(files) if include_sync else None,
+        _BUILD: _build_depset(files, transitive = build_transitive),
+    }
+
 intellij_output_groups = struct(
-    INFO = "intellij-info",
-    SYNC = "intellij-sync",
-    BUILD = "intellij-build",
+    INFO = _INFO,
+    SYNC = _SYNC,
+    BUILD = _BUILD,
+    DEBUG = _DEBUG,
+    from_files = _from_files,
 )

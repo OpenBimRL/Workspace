@@ -21,7 +21,6 @@ load(":module.bzl", "intellij_module")
 # limitations under the License.
 
 
-IMPORT_RULE_KIND = ["kt_jvm_import"]
 COMPILE_DEPS = ["associates"]
 EXPORTED_COMPILE_TIME_DEPS = ["exports"]
 RUNTIME_DEPS = ["resource_jars"]
@@ -66,7 +65,7 @@ def _get_jvm_outputs(target):
         intellij_common.struct(
             binary_jars = [artifact_location.from_file(output.class_jar)] if output.class_jar else [],
             interface_jars = [artifact_location.from_file(output.ijar)] if output.ijar else [],
-            source_jars = [artifact_location.from_file(f) for f in _source_jars(output)],
+            source_jars = artifact_location.from_files(_source_jars(output)),
         )
         for output in getattr(getattr(target[KtJvmInfo], "outputs", struct()), "jars", [])
     ]
@@ -123,15 +122,58 @@ def _extract_kt_compiler_plugin_info(plugin):
         kotlinc_plugin_options = kt_compiler_plugin_options,
     )
 
-def _get_kotlin_stdlibs(ctx):
-    if not TOOLCHAIN_TYPE in ctx.toolchains:
+def _get_kotlin_stdlib_java_info(ctx):
+    if TOOLCHAIN_TYPE not in ctx.toolchains:
+        return None
+    return getattr(ctx.toolchains[TOOLCHAIN_TYPE], "jvm_stdlibs", None)
+
+def _get_kotlin_stdlib_outputs(ctx):
+    """The toolchain stdlibs as jar outputs: each class jar with the source jar its target declares.
+    """
+    stdlibs = _get_kotlin_stdlib_java_info(ctx)
+    if stdlibs == None:
         return []
 
-    kotlin_toolchain = ctx.toolchains[TOOLCHAIN_TYPE]
-    if not hasattr(kotlin_toolchain, "jvm_stdlibs"):
-        return []
+    class_jars = []
+    compile_jars_by_class_jar = {}
+    source_jars_by_class_jar = {}
+    for output in getattr(stdlibs, "java_outputs", []):
+        class_jar = getattr(output, "class_jar", None)
+        if class_jar == None:
+            continue
+        if class_jar.path not in compile_jars_by_class_jar:
+            class_jars.append(class_jar)
+            compile_jars_by_class_jar[class_jar.path] = []
+            source_jars_by_class_jar[class_jar.path] = []
 
-    return [artifact_location.from_file(f) for f in kotlin_toolchain.jvm_stdlibs.compile_jars.to_list()]
+        # A compile jar of its own, as a java_import or a rules_jvm_external jvm_import produces.
+        compile_jar = getattr(output, "compile_jar", None)
+        if compile_jar and compile_jar != class_jar and compile_jar not in compile_jars_by_class_jar[class_jar.path]:
+            compile_jars_by_class_jar[class_jar.path].append(compile_jar)
+        for source_jar in _source_jars(output):
+            if source_jar not in source_jars_by_class_jar[class_jar.path]:
+                source_jars_by_class_jar[class_jar.path].append(source_jar)
+
+    outputs = [
+        intellij_common.struct(
+            binary_jars = [artifact_location.from_file(class_jar)],
+            interface_jars = artifact_location.from_files(compile_jars_by_class_jar[class_jar.path]),
+            source_jars = artifact_location.from_files(source_jars_by_class_jar[class_jar.path]),
+        )
+        for class_jar in class_jars
+    ]
+
+    # A JavaInfo without java_outputs (an older Bazel) still has its compile jars.
+    if not outputs:
+        outputs = [
+            intellij_common.struct(
+                binary_jars = [artifact_location.from_file(f)],
+                interface_jars = [],
+                source_jars = [],
+            )
+            for f in stdlibs.compile_jars.to_list()
+        ]
+    return outputs
 
 def _get_associates(target, ctx):
     associates = intellij_common.attr_as_label_list(ctx, "associates")
@@ -161,31 +203,39 @@ def _normalize_jars(jars):
     else:
         return [jars]
 
+def _get_generated_files(target):
+    """The class jars and the source jars of the annotation processing and KSP outputs, or None."""
+    if not getattr(target[KtJvmInfo], "annotation_processing", None) or not target[KtJvmInfo].annotation_processing.enabled:
+        return None
+    class_jars = [jar for jar in _normalize_jars(target[KtJvmInfo].annotation_processing.class_jar) if jar != None]
+    source_jars = [jar for jar in _normalize_jars(target[KtJvmInfo].annotation_processing.source_jar) if jar != None]
+    if hasattr(target[KtJvmInfo], "additional_generated_source_jars"):
+        source_jars = source_jars + [jar for jar in target[KtJvmInfo].additional_generated_source_jars]
+    if hasattr(target[KtJvmInfo], "all_output_jars"):
+        class_jars = class_jars + [jar for jar in target[KtJvmInfo].all_output_jars]
+    return struct(class_jars = class_jars, source_jars = source_jars)
+
 def _get_generated_jars(target, ctx):
-    if getattr(target[KtJvmInfo], "annotation_processing", None) and target[KtJvmInfo].annotation_processing.enabled:
-        class_jars = [jar for jar in _normalize_jars(target[KtJvmInfo].annotation_processing.class_jar) if jar != None]
-        source_jars = [jar for jar in _normalize_jars(target[KtJvmInfo].annotation_processing.source_jar) if jar != None]
-        if hasattr(target[KtJvmInfo], "additional_generated_source_jars"):
-            source_jars = source_jars + [jar for jar in target[KtJvmInfo].additional_generated_source_jars]
-        if hasattr(target[KtJvmInfo], "all_output_jars"):
-            class_jars = class_jars + [jar for jar in target[KtJvmInfo].all_output_jars]
-        return [
-            struct(
-                binary_jars = [artifact_location.from_file(jar) for jar in class_jars],
-                source_jars = [artifact_location.from_file(jar) for jar in source_jars],
-            ),
-        ]
-    return []
+    generated = _get_generated_files(target)
+    if generated == None:
+        return []
+    return [
+        struct(
+            binary_jars = artifact_location.from_files(generated.class_jars),
+            source_jars = artifact_location.from_files(generated.source_jars),
+        ),
+    ]
 
 def _get_outputs(target, ctx, plugins):
     resolve_files = []
-    resolve_transitives = []
-    sync_transitives = []
-    if TOOLCHAIN_TYPE in ctx.toolchains and hasattr(ctx.toolchains[TOOLCHAIN_TYPE], "jvm_stdlibs"):
-        sync_transitives = [ctx.toolchains[TOOLCHAIN_TYPE].jvm_stdlibs.compile_jars]
+    transitives = []
+    stdlibs = _get_kotlin_stdlib_java_info(ctx)
+    if stdlibs != None:
+        # The IDE opens the stdlib source jars it is told about, so they are built with the class jars.
+        transitives += [stdlibs.compile_jars, stdlibs.transitive_source_jars]
     for plugin in plugins:
         if KtCompilerPluginInfo in plugin:
-            sync_transitives += [plugin[KtCompilerPluginInfo].classpath]
+            transitives += [plugin[KtCompilerPluginInfo].classpath]
     for out in getattr(getattr(target[KtJvmInfo], "outputs", struct()), "jars", []):
         if getattr(out, "compile_jar", None):
             resolve_files += [out.compile_jar]
@@ -195,20 +245,18 @@ def _get_outputs(target, ctx, plugins):
             resolve_files += [out.class_jar]
         if getattr(out, "source_jars", None):
             if type(out.source_jars) == "depset":
-                resolve_transitives += [out.source_jars]
+                transitives += [out.source_jars]
             else:
                 resolve_files += out.source_jars
         if hasattr(out, "source_jar") and out.source_jar != None:
             resolve_files += [out.source_jar]
-    if intellij_common.label_is_external(target.label) or (ctx.rule.kind in IMPORT_RULE_KIND):
-        return {intellij_output_groups.SYNC: intellij_common.depset(resolve_files, transitive = resolve_transitives + (
-            [target[KtJvmInfo].transitive_source_jars] if hasattr(target[KtJvmInfo], "transitive_source_jars") else []
-        ) + sync_transitives)}
-    else:
-        return {
-            intellij_output_groups.SYNC: intellij_common.depset(transitive = sync_transitives),
-            intellij_output_groups.BUILD: intellij_common.depset(resolve_files, transitive = resolve_transitives),
-        }
+
+    # The generated jars are reported as generated_jars. With a remote or a disk cache, Bazel
+    # downloads only the requested outputs, so the jars must be in the build output group.
+    generated = _get_generated_files(target)
+    if generated != None:
+        resolve_files += generated.class_jars + generated.source_jars
+    return intellij_output_groups.from_files(resolve_files, build_transitive = transitives)
 
 def _implementation(target, ctx, attr):
     if not KtJvmInfo in target:
@@ -224,6 +272,7 @@ def _implementation(target, ctx, attr):
         for target in target_list
     ]
     plugins = _get_kotlin_plugins(ctx, dep_targets)
+    stdlib_outputs = _get_kotlin_stdlib_outputs(ctx)
 
     return intellij_module.result(
         outputs = _get_outputs(target, ctx, plugins),
@@ -232,7 +281,9 @@ def _implementation(target, ctx, attr):
             api_version = getattr(target[KtJvmInfo], "language_version", None),  # API version currently not exposed
             associated_targets = _get_associates(target, ctx),
             kotlinc_opts = _get_kotlinc_options(ctx),
-            stdlibs = _get_kotlin_stdlibs(ctx),
+            # Deprecated: the class jars of stdlib_jars, for readers of older output.
+            stdlibs = [jar for output in stdlib_outputs for jar in output.binary_jars],
+            stdlib_jars = stdlib_outputs,
             kotlinc_plugin_infos = [
                 info
                 for info in [_extract_kt_compiler_plugin_info(plugin) for plugin in plugins]
@@ -253,6 +304,8 @@ def _implementation(target, ctx, attr):
                 javac_opts = _get_additional_javac_options(ctx),
                 jvm_target = True,
             ),
+        ),
+        cross_target_internal_value = intellij_common.struct(
             exports = intellij_common.attr_as_label_list(ctx, "exports"),
         ),
     )

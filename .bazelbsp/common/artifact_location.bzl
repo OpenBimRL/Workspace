@@ -44,13 +44,9 @@ def _from_file(file):
         is_external = intellij_common.label_is_external(file.owner),
     )
 
-def _from_list(targets):
-    """Converts a list of targets to a list of artifact locations."""
-    return [
-        _from_file(f)
-        for target in targets
-        for f in target.files.to_list()
-    ]
+def _from_files(files):
+    """Converts a list of files to a list of artifact locations."""
+    return [_from_file(f) for f in files]
 
 def _from_depset(filedepset):
     """Converts a depset of files to a list of artifact locations."""
@@ -61,20 +57,11 @@ def _from_depset(filedepset):
 
 def _from_attr(ctx, name):
     """Converts a rule attribute to a list of artifact locations. Rule attribute should be of type label list."""
-    return _from_list(intellij_common.attr_as_label_list(ctx, name))
-
-def _from_execpath(exec_path):
-    if exec_path == None:
-        return None
-    relative_path = _strip_external_workspace_prefix(exec_path)
-    root_exec_path_fragment = exec_path[:-(len("/" + relative_path))] if relative_path != "" else exec_path
-
-    return _create(
-        root_path = root_exec_path_fragment,
-        relative_path = relative_path,
-        is_external = root_exec_path_fragment.startswith("external/") or root_exec_path_fragment.startswith("../"),
-        is_source = False,
-    )
+    return [
+        _from_file(f)
+        for target in intellij_common.attr_as_label_list(ctx, name)
+        for f in target.files.to_list()
+    ]
 
 def _strip_root_path(path, root_path):
     """Strips the root_path from the path."""
@@ -93,8 +80,7 @@ def _strip_external_workspace_prefix(path):
 artifact_location = struct(
     create = _create,
     from_depset = _from_depset,
-    from_execpath = _from_execpath,
     from_file = _from_file,
-    from_list = _from_list,
+    from_files = _from_files,
     from_attr = _from_attr,
 )
