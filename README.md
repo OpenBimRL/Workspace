@@ -124,6 +124,25 @@ bazel test //:rest_tests
 
 From the monorepo root, local Engine is used instead — no `.netrc` needed for Engine resolution.
 
+### Requirements version history
+
+Engine REST stores each OpenBIMRL functional-requirements document in its own Git repository using Eclipse JGit (no `git` executable). The document is the graph XML produced by CreatorTool (`ParserOpenBIMRL`), not the NISO STS problem description.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/requirements` | List saved files (id, BIMRule name, latest commit), newest first. |
+| `POST` | `/requirements/{documentId}` | Save XML (`application/xml`, `text/xml`, `text/plain`, or multipart field `file`) and commit. The JSON body includes the commit id. |
+| `GET` | `/requirements/{documentId}/versions` | List commits, newest first. |
+| `GET` | `/requirements/{documentId}/versions/{commitId}` | Return the XML stored at that commit. |
+
+`documentId` is one path segment: letters, digits, `.`, `_`, and `-`. Values containing `..`, a slash, or an absolute path are rejected.
+
+Repositories are created under `app.requirements.git-root`, default `${user.home}/.openbimrl/requirements`. Override that property or set `APP_REQUIREMENTS_GIT_ROOT`.
+
+When the save request includes an AI key and model (`X-AI-Api-Key`, `X-AI-Base-Url`, `X-AI-Model`), the service asks the configured OpenAI-compatible upstream for a one-line commit subject. If no key or model is present, or the call fails, the commit message is `Initial requirements save` or `Update requirements` and the save still succeeds.
+
+CreatorTool keeps one tab per open file. Double-click a tab to rename it. **Save version** stores the active file's XML. **Saved** lists every file in the repository directory and opens one in a tab. **History** lists commits of the active file and can open an older XML version in the editor.
+
 ## Configs (`.bazelrc`)
 
 Root `.bazelrc` try-imports Engine defaults and adds:
